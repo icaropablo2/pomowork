@@ -108,6 +108,23 @@ impl PomoworkApp {
         false
     }
 
+    fn tray_tooltip(&self, now: u128) -> String {
+        let remaining = self.state.pomodoro_mode.seconds() - self.state.pomodoro.elapsed(now);
+        tray::tooltip_text(
+            self.state.stopwatch.elapsed(now),
+            remaining,
+            self.state.pomodoro_mode.label(),
+            self.state.pomodoro_done,
+        )
+    }
+
+    fn update_tray_tooltip(&mut self, now: u128) {
+        let text = self.tray_tooltip(now);
+        if let Some(tray) = self.tray.as_mut() {
+            tray.set_tooltip(&text);
+        }
+    }
+
     fn sync_audio(&mut self, session_completed: bool) {
         let mut commands = Vec::new();
         self.audio_director
@@ -227,6 +244,7 @@ impl eframe::App for PomoworkApp {
             self.save(now);
         }
         self.sync_audio(session_completed);
+        self.update_tray_tooltip(now);
 
         // Repaint while a timer is running so the digits keep ticking.
         if self.state.stopwatch.running || self.state.pomodoro.running {
@@ -816,6 +834,30 @@ mod tests {
         app.handle_tray_action(&ctx, TrayAction::Quit, 0);
 
         assert!(app.quitting);
+    }
+
+    #[test]
+    fn tray_tooltip_reports_worked_time_and_time_left() {
+        let mut app = PomoworkApp::new(AppState::default());
+        app.state.toggle_pomodoro(1_000);
+
+        assert_eq!(
+            app.tray_tooltip(61_000),
+            "Pomowork\nWorked 00:01:00\nPomodoro 24:00 left"
+        );
+    }
+
+    #[test]
+    fn tray_tooltip_reports_a_completed_session() {
+        let mut app = PomoworkApp::new(AppState::default());
+        app.state.toggle_pomodoro(1_000);
+        let now = 1_000 + (POMODORO_SECONDS as u128 * 1_000);
+
+        assert!(app.maybe_complete_session(now));
+        assert_eq!(
+            app.tray_tooltip(now),
+            "Pomowork\nWorked 00:25:00\nShort Break ready"
+        );
     }
 
     #[test]

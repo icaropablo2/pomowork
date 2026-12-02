@@ -1,3 +1,4 @@
+use crate::timer::{format_countdown, format_stopwatch};
 use eframe::egui;
 use std::sync::mpsc::{self, Receiver};
 use tray_icon::menu::{Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem};
@@ -67,11 +68,40 @@ pub(crate) fn tray_host_available() -> bool {
     }
 }
 
+/// The tooltip shown when the pointer hovers the tray icon. It carries the
+/// stopwatch total and the time left in the current pomodoro session.
+pub(crate) fn tooltip_text(
+    worked_secs: f64,
+    remaining_secs: f64,
+    mode_label: &str,
+    session_done: bool,
+) -> String {
+    let worked = format_stopwatch(worked_secs);
+    if session_done {
+        format!("Pomowork\nWorked {worked}\n{mode_label} ready")
+    } else {
+        let remaining = format_countdown(remaining_secs.max(0.0));
+        format!("Pomowork\nWorked {worked}\n{mode_label} {remaining} left")
+    }
+}
+
+/// Record `next` as the latest tooltip, returning it only when it differs from
+/// the previous one so the tray is not spammed with unchanged updates.
+fn tooltip_update<'a>(last: &mut String, next: &'a str) -> Option<&'a str> {
+    if last == next {
+        return None;
+    }
+    last.clear();
+    last.push_str(next);
+    Some(next)
+}
+
 /// The system tray icon, its menu, and the actions it has queued up.
 pub(crate) struct Tray {
     // Dropping the icon removes it from the tray, so it must outlive the app.
     _icon: TrayIcon,
     actions: Receiver<TrayAction>,
+    last_tooltip: String,
 }
 
 impl Tray {
@@ -125,12 +155,20 @@ impl Tray {
         Some(Self {
             _icon: icon,
             actions,
+            last_tooltip: String::new(),
         })
     }
 
     /// Take every action queued since the last call.
     pub(crate) fn poll(&self) -> Vec<TrayAction> {
         drain_actions(&self.actions)
+    }
+
+    /// Update the hover tooltip, skipping redundant writes to the tray.
+    pub(crate) fn set_tooltip(&mut self, text: &str) {
+        if let Some(text) = tooltip_update(&mut self.last_tooltip, text) {
+            let _ = self._icon.set_tooltip(Some(text));
+        }
     }
 }
 
@@ -382,5 +420,45 @@ mod tests {
 
         assert_eq!(drain_actions(&rx), vec![TrayAction::Show, TrayAction::Quit]);
         assert!(drain_actions(&rx).is_empty());
+    }
+
+    #[test]
+    fn tooltip_shows_total_worked_and_remaining_session_time() {
+        assert_eq!(
+            tooltip_text(3_723.0, 750.4, "Pomodoro", false),
+            "Pomowork\nWorked 01:02:03\nPomodoro 12:31 left"
+        );
+    }
+
+    #[test]
+    fn tooltip_clamps_a_finished_session_to_zero() {
+        assert_eq!(
+            tooltip_text(60.0, -4.0, "Long Break", false),
+            "Pomowork\nWorked 00:01:00\nLong Break 00:00 left"
+        );
+    }
+
+    #[test]
+    fn tooltip_announces_a_completed_session() {
+        assert_eq!(
+            tooltip_text(60.0, 300.0, "Short Break", true),
+            "Pomowork\nWorked 00:01:00\nShort Break ready"
+        );
+    }
+
+    #[test]
+    fn tooltip_updates_are_only_returned_when_the_text_changes() {
+        let mut last = String::new();
+
+        assert_eq!(
+            tooltip_update(&mut last, "Pomowork\nWorked 00:00:01"),
+            Some("Pomowork\nWorked 00:00:01")
+        );
+        assert_eq!(tooltip_update(&mut last, "Pomowork\nWorked 00:00:01"), None);
+        assert_eq!(
+            tooltip_update(&mut last, "Pomowork\nWorked 00:00:02"),
+            Some("Pomowork\nWorked 00:00:02")
+        );
+        assert_eq!(last, "Pomowork\nWorked 00:00:02");
     }
 }
