@@ -51,6 +51,8 @@ pub(crate) struct AppState {
     pub(crate) pomodoro_mode: PomodoroMode,
     #[serde(default)]
     pub(crate) completed_pomodoros: u32,
+    #[serde(default)]
+    pub(crate) unassociated_pomodoros: u32,
     #[serde(default = "default_sound_enabled")]
     pub(crate) sound_enabled: bool,
     #[serde(default)]
@@ -68,6 +70,7 @@ impl Default for AppState {
             pomodoro: TimerState::default(),
             pomodoro_mode: PomodoroMode::default(),
             completed_pomodoros: 0,
+            unassociated_pomodoros: 0,
             sound_enabled: default_sound_enabled(),
             todos: Vec::new(),
             focused_todo: None,
@@ -183,11 +186,12 @@ impl AppState {
         let next = self.next_mode();
         if self.pomodoro_mode == PomodoroMode::Pomodoro {
             self.completed_pomodoros += 1;
-            if let Some(item) = self
+            match self
                 .focused_todo
                 .and_then(|index| self.todos.get_mut(index))
             {
-                item.sessions += 1;
+                Some(item) => item.sessions += 1,
+                None => self.unassociated_pomodoros += 1,
             }
         }
         self.pomodoro_mode = next;
@@ -209,6 +213,7 @@ mod tests {
         assert_eq!(state.pomodoro.elapsed_secs, 0.0);
         assert_eq!(state.pomodoro_mode, PomodoroMode::Pomodoro);
         assert_eq!(state.completed_pomodoros, 0);
+        assert_eq!(state.unassociated_pomodoros, 0);
         assert!(!state.pomodoro_done);
         assert!(state.always_on_top);
     }
@@ -244,9 +249,11 @@ mod tests {
         let object = value.as_object_mut().unwrap();
         object.remove("pomodoro_mode");
         object.remove("completed_pomodoros");
+        object.remove("unassociated_pomodoros");
         let restored: AppState = serde_json::from_value(value).unwrap();
         assert_eq!(restored.pomodoro_mode, PomodoroMode::Pomodoro);
         assert_eq!(restored.completed_pomodoros, 0);
+        assert_eq!(restored.unassociated_pomodoros, 0);
     }
 
     #[test]
@@ -772,6 +779,43 @@ mod tests {
         state.complete_session();
 
         assert!(state.todos.iter().all(|item| item.sessions == 0));
+    }
+
+    #[test]
+    fn completing_a_pomodoro_without_focus_increments_unassociated_count() {
+        let mut state = AppState::default();
+        state.add_todo("Buy milk");
+
+        state.complete_session();
+
+        assert_eq!(state.unassociated_pomodoros, 1);
+        assert_eq!(state.completed_pomodoros, 1);
+        assert!(state.todos.iter().all(|item| item.sessions == 0));
+    }
+
+    #[test]
+    fn completing_focused_pomodoros_does_not_increment_unassociated_count() {
+        let mut state = AppState::default();
+        state.add_todo("Write report");
+        state.toggle_focus_todo(0);
+
+        state.complete_session();
+
+        assert_eq!(state.todos[0].sessions, 1);
+        assert_eq!(state.unassociated_pomodoros, 0);
+    }
+
+    #[test]
+    fn completing_breaks_does_not_increment_unassociated_count() {
+        let mut state = AppState {
+            pomodoro_mode: PomodoroMode::ShortBreak,
+            ..Default::default()
+        };
+
+        state.complete_session();
+
+        assert_eq!(state.unassociated_pomodoros, 0);
+        assert_eq!(state.completed_pomodoros, 0);
     }
 
     #[test]

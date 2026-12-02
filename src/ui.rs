@@ -427,6 +427,27 @@ pub(crate) fn focus_sessions_indicator(ui: &mut egui::Ui, count: u32) {
     }
 }
 
+pub(crate) fn unassociated_pomodoro_circles(count: u32) -> Vec<CircleState> {
+    (0..count).map(|_| CircleState::Filled).collect()
+}
+
+pub(crate) fn unassociated_pomodoros_indicator(ui: &mut egui::Ui, count: u32) {
+    let states = unassociated_pomodoro_circles(count);
+    if states.is_empty() {
+        return;
+    }
+    ui.add_space(4.0);
+    let fill = Color32::from_rgb(240, 200, 80);
+    for _ in states {
+        let (rect, _) = ui.allocate_exact_size(
+            egui::vec2(FOCUS_SESSION_CIRCLE_SIZE, FOCUS_SESSION_CIRCLE_SIZE),
+            egui::Sense::hover(),
+        );
+        ui.painter()
+            .circle_filled(rect.center(), FOCUS_SESSION_CIRCLE_SIZE / 2.0, fill);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -857,6 +878,15 @@ mod tests {
     fn focus_session_circles_match_the_completed_sessions() {
         assert!(focus_session_circles(0).is_empty());
         assert_eq!(focus_session_circles(3), vec![CircleState::Filled; 3]);
+    }
+
+    #[test]
+    fn unassociated_pomodoro_circles_match_the_count() {
+        assert!(unassociated_pomodoro_circles(0).is_empty());
+        assert_eq!(
+            unassociated_pomodoro_circles(2),
+            vec![CircleState::Filled; 2]
+        );
     }
 
     #[test]

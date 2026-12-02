@@ -350,6 +350,10 @@ impl eframe::App for PomoworkApp {
                             |ui| {
                                 ui.label(RichText::new("TO-DO LIST").size(13.0).weak());
                                 ui.add_space(4.0);
+                                unassociated_pomodoros_indicator(
+                                    ui,
+                                    self.state.unassociated_pomodoros,
+                                );
                                 let focused = self.state.focused_todo;
                                 let editing_todo = self.editing_todo;
                                 let request_edit_focus = self.edit_focus_pending;
