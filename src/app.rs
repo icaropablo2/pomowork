@@ -2,6 +2,7 @@ use crate::audio::{AudioDirector, AudioPlayer};
 use crate::persistence::{save_state, SAVE_INTERVAL_MS};
 use crate::state::{AppState, PomodoroMode};
 use crate::timer::{format_countdown, format_stopwatch, now_millis, POMODOROS_PER_LONG_BREAK};
+use crate::tray::{self, Tray, TrayAction};
 use crate::ui::*;
 use eframe::egui::{self, Color32, RichText, ViewportCommand};
 use std::time::Duration;
@@ -16,6 +17,9 @@ pub(crate) struct PomoworkApp {
     edit_focus_pending: bool,
     audio: AudioPlayer,
     audio_director: AudioDirector,
+    tray: Option<Tray>,
+    quitting: bool,
+    hidden: bool,
 }
 
 impl PomoworkApp {
@@ -30,6 +34,17 @@ impl PomoworkApp {
             edit_focus_pending: false,
             audio: AudioPlayer::new(),
             audio_director: AudioDirector::default(),
+            tray: None,
+            quitting: false,
+            hidden: false,
+        }
+    }
+
+    /// Create the system tray icon. Called once from the eframe creation
+    /// callback, where an egui context exists. Tests keep the tray absent.
+    pub(crate) fn init_tray(&mut self, ctx: &egui::Context) {
+        if self.tray.is_none() {
+            self.tray = Tray::new(ctx);
         }
     }
 
@@ -110,6 +125,43 @@ impl PomoworkApp {
         self.save(now);
     }
 
+    fn poll_tray(&mut self, ctx: &egui::Context, now: u128) {
+        let actions = self.tray.as_ref().map(Tray::poll).unwrap_or_default();
+        for action in actions {
+            self.handle_tray_action(ctx, action, now);
+        }
+    }
+
+    pub(crate) fn handle_tray_action(
+        &mut self,
+        ctx: &egui::Context,
+        action: TrayAction,
+        now: u128,
+    ) {
+        match action {
+            TrayAction::Show => self.show_window(ctx),
+            TrayAction::Hide => self.hide_window(ctx, now),
+            TrayAction::Quit => self.request_quit(ctx),
+        }
+    }
+
+    fn show_window(&mut self, ctx: &egui::Context) {
+        self.hidden = false;
+        ctx.send_viewport_cmd(ViewportCommand::Visible(true));
+        ctx.send_viewport_cmd(ViewportCommand::Focus);
+    }
+
+    pub(crate) fn hide_window(&mut self, ctx: &egui::Context, now: u128) {
+        self.hidden = true;
+        self.save(now);
+        ctx.send_viewport_cmd(ViewportCommand::Visible(false));
+    }
+
+    fn request_quit(&mut self, ctx: &egui::Context) {
+        self.quitting = true;
+        ctx.send_viewport_cmd(ViewportCommand::Close);
+    }
+
     fn config_menu(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, now: u128) {
         if ui
             .checkbox(&mut self.state.sound_enabled, "Sounds")
@@ -131,6 +183,16 @@ impl PomoworkApp {
             self.save(now);
             ui.close();
         }
+        if self.tray.is_some() {
+            ui.separator();
+            if tray::window_can_hide() && ui.button("Hide to tray").clicked() {
+                self.hide_window(ctx, now);
+                ui.close();
+            }
+            if ui.button("Quit Pomowork").clicked() {
+                self.request_quit(ctx);
+            }
+        }
     }
 }
 
@@ -143,6 +205,20 @@ impl eframe::App for PomoworkApp {
                 self.state.always_on_top,
             )));
             self.applied_window_level = true;
+        }
+
+        self.poll_tray(ctx, now);
+
+        // Closing the window sends it to the tray instead of exiting, so the
+        // timers keep running. An explicit Quit lets the close through.
+        if ctx.input(|i| i.viewport().close_requested())
+            && tray::hide_on_close(self.tray.is_some(), self.quitting, tray::window_can_hide())
+            && tray::tray_host_available()
+        {
+            ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+            if !self.hidden {
+                self.hide_window(ctx, now);
+            }
         }
 
         // Finish the session once the selected mode's duration has elapsed.
@@ -699,5 +775,58 @@ mod tests {
         assert_eq!(app.state.todos.len(), 1);
         assert_eq!(app.state.todos[0].text, "Walk the dog");
         assert_eq!(app.last_saved, 3_000);
+    }
+
+    #[test]
+    fn app_starts_without_a_tray_and_not_quitting() {
+        let app = PomoworkApp::new(AppState::default());
+
+        assert!(app.tray.is_none());
+        assert!(!app.quitting);
+        assert!(!app.hidden);
+    }
+
+    #[test]
+    fn showing_from_the_tray_restores_the_window() {
+        let ctx = egui::Context::default();
+        let mut app = PomoworkApp::new(AppState::default());
+        app.hidden = true;
+
+        app.handle_tray_action(&ctx, TrayAction::Show, 0);
+
+        assert!(!app.hidden);
+    }
+
+    #[test]
+    fn hiding_from_the_tray_hides_the_window() {
+        let ctx = egui::Context::default();
+        let mut app = PomoworkApp::new(AppState::default());
+
+        app.handle_tray_action(&ctx, TrayAction::Hide, 4_000);
+
+        assert!(app.hidden);
+        assert_eq!(app.last_saved, 4_000);
+    }
+
+    #[test]
+    fn quitting_from_the_tray_marks_the_app_as_quitting() {
+        let ctx = egui::Context::default();
+        let mut app = PomoworkApp::new(AppState::default());
+
+        app.handle_tray_action(&ctx, TrayAction::Quit, 0);
+
+        assert!(app.quitting);
+    }
+
+    #[test]
+    fn hiding_marks_the_window_as_hidden_and_saves() {
+        let ctx = egui::Context::default();
+        let mut app = PomoworkApp::new(AppState::default());
+        app.state.add_todo("Buy milk");
+
+        app.hide_window(&ctx, 7_000);
+
+        assert!(app.hidden);
+        assert_eq!(app.last_saved, 7_000);
     }
 }

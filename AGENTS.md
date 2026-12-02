@@ -16,6 +16,7 @@ src/timer.rs         # clock, time formatting, TimerState
 src/state.rs         # TodoItem, PomodoroMode, AppState + domain rules
 src/persistence.rs   # JSON save/load
 src/audio.rs         # AudioCommand/Director/Player, embedded sounds
+src/tray.rs          # system tray icon, menu, and actions
 src/ui.rs            # egui layout helpers
 Makefile             # common developer commands (`make help`)
 README.md            # user-facing build/run instructions
@@ -24,8 +25,8 @@ target/              # build output (gitignored, never edit)
 ```
 
 Modules are split by responsibility. Dependencies flow one way:
-`main -> app -> { ui, persistence, audio } -> state -> timer`. The `ui`,
-`state`, `audio`, and `persistence` modules must not import `app`.
+`main -> app -> { ui, persistence, audio, tray } -> state -> timer`. The `ui`,
+`state`, `audio`, `tray`, and `persistence` modules must not import `app`.
 
 ## Commands
 
@@ -73,6 +74,8 @@ Rules:
 - `logic()` calls `ctx.request_repaint_after(100ms)` while a timer runs; keep that when adding timers.
 - Pomodoro completion is detected in `logic()` using wall-clock time, so a completed session is recognized immediately on relaunch.
 - `always_on_top` is applied via `ViewportCommand::WindowLevel(WindowLevel::AlwaysOnTop)` once at startup and toggled by the pin button. Note that some Wayland compositors ignore this.
+- The tray lives in `src/tray.rs` and is created from `PomoworkApp::init_tray` in the eframe creation callback (never in `PomoworkApp::new`, to keep tests free of D-Bus). Tray events are pushed into an mpsc channel and wake the UI with `egui::Context::request_repaint`, so `logic()` keeps ticking while the window is hidden.
+- Closing hides to the tray only when a tray exists, the user did not choose Quit, and the window backend can hide. winit cannot hide windows on native Wayland, so `main` forces the X11/XWayland backend when a Wayland session has `DISPLAY` and a StatusNotifier host; otherwise closing exits normally.
 - The window is centered via `NativeOptions { centered: true, .. }`. Centering is not supported on Wayland by eframe.
 
 ## Conventions
