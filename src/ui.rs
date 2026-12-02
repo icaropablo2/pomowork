@@ -16,6 +16,7 @@ pub(crate) const TODO_INPUT_HEIGHT: f32 = 44.0;
 pub(crate) const TODO_LIST_MIN_HEIGHT: f32 = 84.0;
 pub(crate) const TODO_ROW_HEIGHT: f32 = 28.0;
 pub(crate) const TODO_ROW_CORNER_RADIUS: f32 = 6.0;
+pub(crate) const TODO_ROW_HORIZONTAL_PADDING: f32 = 8.0;
 
 pub(crate) fn centered_left_pad(available_width: f32, content_width: f32) -> f32 {
     ((available_width - content_width) / 2.0).max(0.0)
@@ -86,6 +87,10 @@ pub(crate) fn focus_button_label(focused: bool) -> &'static str {
     } else {
         "◎"
     }
+}
+
+pub(crate) fn menu_button_label() -> &'static str {
+    "⋮"
 }
 
 pub(crate) fn todo_list_max_height(available_height: f32) -> f32 {
@@ -190,11 +195,113 @@ pub(crate) fn todo_row_hovered(ui: &egui::Ui, rect: egui::Rect) -> bool {
     ui.rect_contains_pointer(rect)
 }
 
+pub(crate) fn todo_row_content_rect(row: egui::Rect) -> egui::Rect {
+    let padding = TODO_ROW_HORIZONTAL_PADDING.min(row.width() / 2.0);
+    egui::Rect::from_min_max(
+        egui::pos2(row.min.x + padding, row.min.y),
+        egui::pos2(row.max.x - padding, row.max.y),
+    )
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum TodoMenuAction {
+    Edit,
+    Delete,
+}
+
+pub(crate) fn todo_menu(ui: &mut egui::Ui) -> Option<TodoMenuAction> {
+    let mut action = None;
+    if ui.button("Edit").clicked() {
+        action = Some(TodoMenuAction::Edit);
+        ui.close();
+    }
+    if ui.button("Delete").clicked() {
+        action = Some(TodoMenuAction::Delete);
+        ui.close();
+    }
+    action
+}
+
+pub(crate) fn todo_menu_button(ui: &mut egui::Ui) -> Option<TodoMenuAction> {
+    let response = ui
+        .add(
+            egui::Button::new(RichText::new(menu_button_label()).size(14.0))
+                .frame(false)
+                .small(),
+        )
+        .on_hover_text("Item actions");
+    let mut action = None;
+    let _ = egui::Popup::menu(&response).show(|ui| action = todo_menu(ui));
+    action
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct TodoRowResponse {
     pub(crate) toggled: bool,
     pub(crate) removed: bool,
     pub(crate) focus_toggled: bool,
+    pub(crate) edit_requested: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct TodoEditResponse {
+    pub(crate) save_clicked: bool,
+    pub(crate) cancel_clicked: bool,
+    pub(crate) submitted: bool,
+    pub(crate) toggled: bool,
+}
+
+pub(crate) fn todo_edit_row(
+    ui: &mut egui::Ui,
+    item: &TodoItem,
+    text: &mut String,
+    request_focus: bool,
+) -> TodoEditResponse {
+    let (_, rect) = ui.allocate_space(egui::vec2(ui.available_width(), TODO_ROW_HEIGHT));
+    ui.painter()
+        .rect_filled(rect, TODO_ROW_CORNER_RADIUS, todo_row_background(true));
+
+    let mut row_ui = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(todo_row_content_rect(rect))
+            .layout(egui::Layout::left_to_right(egui::Align::Center)),
+    );
+
+    let mut checked = item.done;
+    let toggled = row_ui.checkbox(&mut checked, "").changed();
+
+    let mut response = TodoEditResponse {
+        toggled,
+        ..Default::default()
+    };
+    row_ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        let cancel = ui.add(
+            egui::Button::new(RichText::new("✕").size(14.0).weak())
+                .frame(false)
+                .small(),
+        );
+        response.cancel_clicked = cancel.clicked();
+        let save = ui.add(
+            egui::Button::new(RichText::new("✓").size(14.0))
+                .frame(false)
+                .small(),
+        );
+        response.save_clicked = save.clicked();
+
+        let input = ui.add(
+            egui::TextEdit::singleline(text)
+                .desired_width(ui.available_width())
+                .margin(egui::Margin::symmetric(4, 2)),
+        );
+        if request_focus {
+            input.request_focus();
+        }
+        response.submitted = should_submit_todo(
+            input.lost_focus(),
+            ui.input(|keys| keys.key_pressed(egui::Key::Enter)),
+        );
+    });
+    response
 }
 
 pub(crate) fn todo_row(ui: &mut egui::Ui, item: &TodoItem, focused: bool) -> TodoRowResponse {
@@ -206,7 +313,7 @@ pub(crate) fn todo_row(ui: &mut egui::Ui, item: &TodoItem, focused: bool) -> Tod
 
     let mut row_ui = ui.new_child(
         egui::UiBuilder::new()
-            .max_rect(rect)
+            .max_rect(todo_row_content_rect(rect))
             .layout(egui::Layout::left_to_right(egui::Align::Center)),
     );
     let mut checked = item.done;
@@ -216,14 +323,13 @@ pub(crate) fn todo_row(ui: &mut egui::Ui, item: &TodoItem, focused: bool) -> Tod
 
     let mut removed = false;
     let mut focus_toggled = false;
+    let mut edit_requested = false;
     row_ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-        let delete = ui.add(
-            egui::Button::new(RichText::new("✕").size(14.0).weak())
-                .frame(false)
-                .small(),
-        );
-        if delete.clicked() {
-            removed = true;
+        if let Some(action) = todo_menu_button(ui) {
+            match action {
+                TodoMenuAction::Edit => edit_requested = true,
+                TodoMenuAction::Delete => removed = true,
+            }
         }
         let focus = ui.add(
             egui::Button::new(RichText::new(focus_button_label(focused)).size(14.0))
@@ -240,6 +346,7 @@ pub(crate) fn todo_row(ui: &mut egui::Ui, item: &TodoItem, focused: bool) -> Tod
         toggled,
         removed,
         focus_toggled,
+        edit_requested,
     }
 }
 
@@ -766,6 +873,88 @@ mod tests {
             assert!(!response.toggled);
             assert!(!response.removed);
             assert!(!response.focus_toggled);
+            assert!(!response.edit_requested);
+        });
+    }
+
+    #[test]
+    fn todo_row_offers_a_menu_icon() {
+        assert_eq!(menu_button_label(), "⋮");
+    }
+
+    #[test]
+    fn todo_row_content_is_inset_from_the_highlight_edges() {
+        let row =
+            egui::Rect::from_min_size(egui::pos2(10.0, 20.0), egui::vec2(300.0, TODO_ROW_HEIGHT));
+
+        let content = todo_row_content_rect(row);
+
+        assert_eq!(content.min.x, row.min.x + TODO_ROW_HORIZONTAL_PADDING);
+        assert_eq!(content.max.x, row.max.x - TODO_ROW_HORIZONTAL_PADDING);
+        assert_eq!(content.min.y, row.min.y);
+        assert_eq!(content.max.y, row.max.y);
+    }
+
+    #[test]
+    fn todo_row_content_never_inverts_on_narrow_rows() {
+        let row = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(4.0, TODO_ROW_HEIGHT));
+
+        let content = todo_row_content_rect(row);
+
+        assert!(content.width() >= 0.0);
+        assert_eq!(content.center().x, row.center().x);
+    }
+
+    #[test]
+    fn todo_menu_returns_no_action_without_a_click() {
+        egui::__run_test_ui(|ui| {
+            assert_eq!(todo_menu(ui), None);
+        });
+    }
+
+    #[test]
+    fn todo_menu_button_is_closed_by_default() {
+        egui::__run_test_ui(|ui| {
+            assert_eq!(todo_menu_button(ui), None);
+        });
+    }
+
+    #[test]
+    fn todo_edit_row_shows_the_current_text_without_actions() {
+        egui::__run_test_ui(|ui| {
+            let item = TodoItem {
+                text: "Buy milk".to_owned(),
+                done: false,
+                sessions: 0,
+            };
+            let mut text = "Buy milk".to_owned();
+
+            let response = todo_edit_row(ui, &item, &mut text, false);
+
+            assert_eq!(text, "Buy milk");
+            assert!(!response.save_clicked);
+            assert!(!response.cancel_clicked);
+            assert!(!response.submitted);
+            assert!(!response.toggled);
+        });
+    }
+
+    #[test]
+    fn todo_edit_row_preserves_the_done_state_and_edited_text() {
+        egui::__run_test_ui(|ui| {
+            let item = TodoItem {
+                text: "Buy milk".to_owned(),
+                done: true,
+                sessions: 2,
+            };
+            let mut text = "Buy oat milk".to_owned();
+
+            let response = todo_edit_row(ui, &item, &mut text, false);
+
+            assert!(item.done);
+            assert_eq!(item.text, "Buy milk");
+            assert_eq!(text, "Buy oat milk");
+            assert!(!response.toggled);
         });
     }
 }

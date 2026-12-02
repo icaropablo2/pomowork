@@ -11,6 +11,9 @@ pub(crate) struct PomoworkApp {
     last_saved: u128,
     applied_window_level: bool,
     todo_input: String,
+    editing_todo: Option<usize>,
+    edit_input: String,
+    edit_focus_pending: bool,
     audio: AudioPlayer,
     audio_director: AudioDirector,
 }
@@ -22,6 +25,9 @@ impl PomoworkApp {
             last_saved: 0,
             applied_window_level: false,
             todo_input: String::new(),
+            editing_todo: None,
+            edit_input: String::new(),
+            edit_focus_pending: false,
             audio: AudioPlayer::new(),
             audio_director: AudioDirector::default(),
         }
@@ -30,6 +36,40 @@ impl PomoworkApp {
     fn submit_todo(&mut self, now: u128) {
         let text = std::mem::take(&mut self.todo_input);
         if self.state.add_todo(&text) {
+            self.save(now);
+        }
+    }
+
+    fn begin_edit_todo(&mut self, index: usize) {
+        let Some(item) = self.state.todos.get(index) else {
+            return;
+        };
+        self.edit_input = item.text.clone();
+        self.editing_todo = Some(index);
+        self.edit_focus_pending = true;
+    }
+
+    fn save_edit_todo(&mut self, now: u128) {
+        let Some(index) = self.editing_todo else {
+            return;
+        };
+        if self.state.edit_todo(index, &self.edit_input) {
+            self.save(now);
+            self.cancel_edit_todo();
+        } else if index >= self.state.todos.len() {
+            self.cancel_edit_todo();
+        }
+    }
+
+    fn cancel_edit_todo(&mut self) {
+        self.editing_todo = None;
+        self.edit_input.clear();
+        self.edit_focus_pending = false;
+    }
+
+    fn remove_todo(&mut self, index: usize, now: u128) {
+        if self.state.remove_todo(index) {
+            self.cancel_edit_todo();
             self.save(now);
         }
     }
@@ -87,6 +127,7 @@ impl PomoworkApp {
         ui.separator();
         if ui.button("Delete all to-dos").clicked() {
             self.state.clear_todos();
+            self.cancel_edit_todo();
             self.save(now);
             ui.close();
         }
@@ -310,14 +351,35 @@ impl eframe::App for PomoworkApp {
                                 ui.label(RichText::new("TO-DO LIST").size(13.0).weak());
                                 ui.add_space(4.0);
                                 let focused = self.state.focused_todo;
+                                let editing_todo = self.editing_todo;
+                                let request_edit_focus = self.edit_focus_pending;
                                 let mut toggled = None;
                                 let mut removed = None;
                                 let mut focus_toggled = None;
+                                let mut edit_requested = None;
+                                let mut save_edit = false;
+                                let mut cancel_edit = false;
                                 if self.state.todos.is_empty() {
                                     ui.label(RichText::new("Nothing to do yet").weak().italics());
                                 } else {
                                     todo_list_scroll_area(ui.available_height()).show(ui, |ui| {
                                         for (index, item) in self.state.todos.iter().enumerate() {
+                                            if editing_todo == Some(index) {
+                                                let response = todo_edit_row(
+                                                    ui,
+                                                    item,
+                                                    &mut self.edit_input,
+                                                    request_edit_focus,
+                                                );
+                                                if response.save_clicked || response.submitted {
+                                                    save_edit = true;
+                                                } else if response.cancel_clicked {
+                                                    cancel_edit = true;
+                                                } else if response.toggled {
+                                                    toggled = Some(index);
+                                                }
+                                                continue;
+                                            }
                                             let response =
                                                 todo_row(ui, item, focused == Some(index));
                                             if response.removed {
@@ -326,19 +388,27 @@ impl eframe::App for PomoworkApp {
                                                 toggled = Some(index);
                                             } else if response.focus_toggled {
                                                 focus_toggled = Some(index);
+                                            } else if response.edit_requested {
+                                                edit_requested = Some(index);
                                             }
                                         }
                                     });
                                 }
+                                self.edit_focus_pending = false;
                                 if let Some(index) = removed {
-                                    self.state.remove_todo(index);
-                                    self.save(now);
+                                    self.remove_todo(index, now);
                                 } else if let Some(index) = toggled {
                                     self.state.toggle_todo(index);
                                     self.save(now);
                                 } else if let Some(index) = focus_toggled {
                                     self.state.toggle_focus_todo(index);
                                     self.save(now);
+                                } else if let Some(index) = edit_requested {
+                                    self.begin_edit_todo(index);
+                                } else if save_edit {
+                                    self.save_edit_todo(now);
+                                } else if cancel_edit {
+                                    self.cancel_edit_todo();
                                 }
                             },
                         );
@@ -530,5 +600,100 @@ mod tests {
         assert!(app.maybe_complete_session(now));
         assert_eq!(app.state.todos[0].sessions, 1);
         assert_eq!(app.state.completed_pomodoros, 1);
+    }
+
+    #[test]
+    fn new_app_starts_outside_edit_mode() {
+        let app = PomoworkApp::new(AppState::default());
+
+        assert_eq!(app.editing_todo, None);
+        assert!(app.edit_input.is_empty());
+        assert!(!app.edit_focus_pending);
+    }
+
+    #[test]
+    fn beginning_an_edit_loads_the_current_text() {
+        let mut app = PomoworkApp::new(AppState::default());
+        app.state.add_todo("Buy milk");
+
+        app.begin_edit_todo(0);
+
+        assert_eq!(app.editing_todo, Some(0));
+        assert_eq!(app.edit_input, "Buy milk");
+        assert!(app.edit_focus_pending);
+    }
+
+    #[test]
+    fn beginning_an_edit_on_an_unknown_todo_is_a_noop() {
+        let mut app = PomoworkApp::new(AppState::default());
+
+        app.begin_edit_todo(3);
+
+        assert_eq!(app.editing_todo, None);
+        assert!(app.edit_input.is_empty());
+        assert!(!app.edit_focus_pending);
+    }
+
+    #[test]
+    fn saving_an_edit_updates_the_todo_and_saves() {
+        let mut app = PomoworkApp::new(AppState::default());
+        app.state.add_todo("Buy milk");
+        app.begin_edit_todo(0);
+        app.edit_input = "  Buy oat milk  ".to_owned();
+
+        app.save_edit_todo(4_000);
+
+        assert_eq!(app.state.todos[0].text, "Buy oat milk");
+        assert_eq!(app.editing_todo, None);
+        assert!(app.edit_input.is_empty());
+        assert!(!app.edit_focus_pending);
+        assert_eq!(app.last_saved, 4_000);
+    }
+
+    #[test]
+    fn saving_a_blank_edit_keeps_editing_without_saving() {
+        let mut app = PomoworkApp::new(AppState::default());
+        app.state.add_todo("Buy milk");
+        app.begin_edit_todo(0);
+        app.edit_input = "   ".to_owned();
+
+        app.save_edit_todo(4_000);
+
+        assert_eq!(app.state.todos[0].text, "Buy milk");
+        assert_eq!(app.editing_todo, Some(0));
+        assert_eq!(app.last_saved, 0);
+    }
+
+    #[test]
+    fn cancelling_an_edit_discards_the_changes() {
+        let mut app = PomoworkApp::new(AppState::default());
+        app.state.add_todo("Buy milk");
+        app.begin_edit_todo(0);
+        app.edit_input = "Buy oat milk".to_owned();
+
+        app.cancel_edit_todo();
+
+        assert_eq!(app.state.todos[0].text, "Buy milk");
+        assert_eq!(app.editing_todo, None);
+        assert!(app.edit_input.is_empty());
+        assert!(!app.edit_focus_pending);
+        assert_eq!(app.last_saved, 0);
+    }
+
+    #[test]
+    fn removing_a_todo_cancels_editing() {
+        let mut app = PomoworkApp::new(AppState::default());
+        app.state.add_todo("Buy milk");
+        app.state.add_todo("Walk the dog");
+        app.begin_edit_todo(1);
+        app.edit_input = "Walk the cat".to_owned();
+
+        app.remove_todo(0, 3_000);
+
+        assert_eq!(app.editing_todo, None);
+        assert!(app.edit_input.is_empty());
+        assert_eq!(app.state.todos.len(), 1);
+        assert_eq!(app.state.todos[0].text, "Walk the dog");
+        assert_eq!(app.last_saved, 3_000);
     }
 }

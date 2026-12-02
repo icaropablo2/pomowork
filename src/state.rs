@@ -125,6 +125,20 @@ impl AppState {
         true
     }
 
+    pub(crate) fn edit_todo(&mut self, index: usize, text: &str) -> bool {
+        let text = text.trim();
+        if text.is_empty() {
+            return false;
+        }
+        match self.todos.get_mut(index) {
+            Some(item) => {
+                item.text = text.to_owned();
+                true
+            }
+            None => false,
+        }
+    }
+
     pub(crate) fn toggle_todo(&mut self, index: usize) {
         if let Some(item) = self.todos.get_mut(index) {
             item.done = !item.done;
@@ -529,6 +543,42 @@ mod tests {
 
         assert_eq!(state.todos.len(), 1);
         assert!(!state.todos[0].done);
+    }
+
+    #[test]
+    fn editing_a_todo_replaces_its_text() {
+        let mut state = AppState::default();
+        state.add_todo("Buy milk");
+        state.toggle_todo(0);
+        state.toggle_focus_todo(0);
+        state.complete_session();
+
+        assert!(state.edit_todo(0, "  Buy oat milk  "));
+
+        assert_eq!(state.todos[0].text, "Buy oat milk");
+        assert!(state.todos[0].done);
+        assert_eq!(state.todos[0].sessions, 1);
+    }
+
+    #[test]
+    fn editing_a_todo_with_blank_text_is_rejected() {
+        let mut state = AppState::default();
+        state.add_todo("Buy milk");
+
+        assert!(!state.edit_todo(0, "   "));
+
+        assert_eq!(state.todos[0].text, "Buy milk");
+    }
+
+    #[test]
+    fn editing_an_unknown_todo_is_a_noop() {
+        let mut state = AppState::default();
+        state.add_todo("Buy milk");
+
+        assert!(!state.edit_todo(7, "Walk the dog"));
+
+        assert_eq!(state.todos.len(), 1);
+        assert_eq!(state.todos[0].text, "Buy milk");
     }
 
     #[test]
